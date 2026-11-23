@@ -1,0 +1,27 @@
+@import "tailwindcss";
+
+@theme {
+  --color-navy: #173B60;
+  --color-navy-700: #1f4b78;
+  --color-blue: #3973A6;
+  --color-blue-50: #eef4fa;
+  --color-gold: #D6A84D;
+  --color-gold-50: #fbf4e4;
+  --color-ivory: #FAF8F2;
+  --color-ink: #253448;
+  --color-muted: #64748B;
+  --color-line: #e6e1d4;
+  --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+}
+
+html { -webkit-text-size-adjust: 100%; }
+body {
+  background: var(--color-ivory);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+:focus-visible { outline: 3px solid var(--color-gold); outline-offset: 2px; border-radius: 6px; }
+.tabular { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

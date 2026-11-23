@@ -1,0 +1,22 @@
+# Secrets — never commit real keys
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / build
+node_modules/
+dist/
+*.log
+.vite/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
