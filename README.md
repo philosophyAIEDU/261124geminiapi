@@ -69,6 +69,7 @@ Google **Gemini Decisions API**(`gemini-decision-1`, `v1beta`)로 대학 행정�
 │   ├── requirements.txt
 │   └── .env.example
 ├── sample-data/admin_tasks.csv     가상 업무 10건 (UTF-8 BOM)
+├── practice-kit/                 영상 실습용 워크북·촬영 큐시트·실습 CSV (practice-kit/README.md)
 ├── netlify.toml
 └── README.md
 ```
