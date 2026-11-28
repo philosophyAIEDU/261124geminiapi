@@ -1,21 +1,24 @@
 import { useMemo, useRef, useState, type DragEvent } from "react";
 import { Link } from "react-router-dom";
 import {
-  ArrowRight, CheckCircle2, Download, Eraser, FileSpreadsheet, FlaskConical, Info, ListPlus, Loader2,
+  ArrowRight, CalendarDays, CheckCircle2, ClipboardPaste, Download, Eraser, FileSpreadsheet, FlaskConical, Info, ListPlus, Loader2,
   PencilLine, Plus, RotateCcw, ShieldAlert, Sparkles, Square, Trash2, Upload, XCircle,
 } from "lucide-react";
 import { useStore } from "../context/AppStore";
 import { api, ApiError } from "../services/api";
 import { SAMPLE_TASKS } from "../lib/constants";
-import type { Source, TaskInput } from "../types";
+import { splitTaskLines } from "../lib/lines";
+import type { CsvParseResponse, Source, TaskInput } from "../types";
 import StatusBanner from "../components/StatusBanner";
+import ColumnPicker from "../components/ColumnPicker";
+import { todayIso } from "../context/AppStore";
 import { Alert, Button, Card, PageHeader } from "../components/ui";
 
 type Tab = "direct" | "csv" | "sample";
 const EXAMPLE = "다음 주 수요일까지 학과 회의 자료를 제출해야 합니다. 아직 연구실별 자료가 모두 취합되지 않았습니다.";
 
 export default function AnalyzePage() {
-  const { health, results, progress, runAnalysis, retryFailed, cancel, privacyAcknowledged, setPrivacyAcknowledged } = useStore();
+  const { health, results, progress, runAnalysis, retryFailed, cancel, privacyAcknowledged, setPrivacyAcknowledged, referenceDate, setReferenceDate } = useStore();
   const [tab, setTab] = useState<Tab>("direct");
   const [drafts, setDrafts] = useState<string[]>([""]);
   const [csvTasks, setCsvTasks] = useState<TaskInput[] | null>(null);
@@ -25,6 +28,10 @@ export default function AnalyzePage() {
   const [dragging, setDragging] = useState(false);
   const [append, setAppend] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [columnChoice, setColumnChoice] = useState<CsvParseResponse | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const maxLen = health?.max_task_length ?? 2000;
@@ -41,13 +48,14 @@ export default function AnalyzePage() {
 
   async function handleFile(file: File | undefined) {
     if (!file) return;
-    setCsvError(null); setCsvTasks(null); setCsvInfo(null);
+    setCsvError(null); setCsvTasks(null); setCsvInfo(null); setColumnChoice(null); setCsvFile(null);
     if (!file.name.toLowerCase().endsWith(".csv")) { setCsvError("CSV 파일(.csv)만 올릴 수 있습니다. 엑셀 파일은 'CSV UTF-8'로 저장한 뒤 올려 주세요."); return; }
     if (file.size === 0) { setCsvError("빈 파일입니다. 업무 내용이 들어 있는 CSV 파일을 올려 주세요."); return; }
     if (health && file.size > health.max_upload_bytes) { setCsvError(`파일이 너무 큽니다. ${Math.floor(health.max_upload_bytes / 1024)}KB 이하의 파일을 올려 주세요.`); return; }
     setUploading(true);
     try {
       const r = await api.parseCsv(file);
+      if (r.needs_column_choice) { setCsvFile(file); setColumnChoice(r); return; }
       setCsvTasks(r.tasks);
       setCsvInfo({ name: file.name, encoding: r.encoding, warnings: r.warnings });
     } catch (e) {
@@ -56,6 +64,28 @@ export default function AnalyzePage() {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
     }
+  }
+
+  async function loadWithColumns(columns: string[]) {
+    if (!csvFile) return;
+    setUploading(true); setCsvError(null);
+    try {
+      const r = await api.parseCsv(csvFile, columns);
+      setCsvTasks(r.tasks);
+      setCsvInfo({ name: csvFile.name, encoding: r.encoding, warnings: r.warnings });
+      setColumnChoice(null);
+    } catch (e) {
+      setCsvError((e as ApiError).message);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function applyPaste() {
+    const lines = splitTaskLines(pasteText).slice(0, maxTasks);
+    if (!lines.length) return;
+    setDrafts((p) => [...p.filter((d) => d.trim()), ...lines].slice(0, maxTasks));
+    setPasteText(""); setPasteOpen(false);
   }
 
   function onDrop(e: DragEvent) {
@@ -140,7 +170,21 @@ export default function AnalyzePage() {
           <div className="mt-2 flex flex-wrap gap-2 border-t border-line pt-4">
             <Button variant="secondary" size="sm" disabled={drafts.length >= maxTasks || running} onClick={() => setDrafts((p) => [...p, ""])}><Plus className="h-4 w-4" />다른 업무 추가</Button>
             <Button variant="secondary" size="sm" disabled={running} onClick={() => setDrafts((p) => (p.length === 1 && !p[0] ? [EXAMPLE] : [...p, EXAMPLE]))}><Sparkles className="h-4 w-4" />예시 업무 불러오기</Button>
+            <Button variant="secondary" size="sm" disabled={running} onClick={() => setPasteOpen((v) => !v)} aria-expanded={pasteOpen}><ClipboardPaste className="h-4 w-4" />여러 줄 한꺼번에 붙여넣기</Button>
           </div>
+          {pasteOpen && (
+            <div className="mt-4 rounded-xl bg-ivory p-4 ring-1 ring-line">
+              <label htmlFor="paste-lines" className="text-sm font-semibold text-navy">메모·회의록·메신저에서 복사한 내용을 붙여 넣으세요</label>
+              <p className="mt-0.5 text-xs text-muted">한 줄이 업무 하나가 됩니다. 줄 앞의 ‘-’, ‘•’, ‘1.’ 같은 기호는 알아서 지웁니다. 사람 이름·연락처는 붙여 넣기 전에 지워 주세요.</p>
+              <textarea id="paste-lines" rows={6} value={pasteText} onChange={(e) => setPasteText(e.target.value)}
+                placeholder={"- 연구재단 중간보고서 수요일 마감\n- 302호 프로젝터 또 안 됨\n- 학과 송년회 참석 여부 회신"}
+                className="mt-2 w-full resize-y rounded-xl border border-line bg-white px-3 py-2 text-sm leading-relaxed focus:border-blue focus:outline-none" />
+              <div className="mt-2 flex items-center gap-2">
+                <Button size="sm" onClick={applyPaste} disabled={!splitTaskLines(pasteText).length}>업무 {splitTaskLines(pasteText).length}건으로 나누기</Button>
+                <Button size="sm" variant="ghost" onClick={() => { setPasteOpen(false); setPasteText(""); }}>닫기</Button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
 
@@ -154,7 +198,8 @@ export default function AnalyzePage() {
           >
             {uploading ? <Loader2 className="h-10 w-10 animate-spin text-blue" /> : <Upload className="h-10 w-10 text-blue" />}
             <p className="mt-3 font-semibold text-navy">CSV 파일을 이곳에 끌어다 놓으세요</p>
-            <p className="mt-1 text-sm text-muted">또는 아래 버튼으로 파일을 선택하세요 · 최대 {maxTasks}건 · 필수 열: <b>업무 내용</b></p>
+            <p className="mt-1 text-sm text-muted">또는 아래 버튼으로 파일을 선택하세요 · 최대 {maxTasks}건 · ‘업무 내용’ 열이 없으면 쓸 열을 고를 수 있어요</p>
+            <p className="mt-1 text-xs text-muted">메일함·LMS 게시판·공문 목록을 내려받은 CSV도 그대로 올릴 수 있습니다. 엑셀(.xlsx)은 ‘CSV UTF-8’로 저장해 주세요.</p>
             <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => handleFile(e.target.files?.[0])} />
             <div className="mt-4 flex flex-wrap justify-center gap-2">
               <Button onClick={() => fileRef.current?.click()} disabled={uploading || running}><FileSpreadsheet className="h-4 w-4" />CSV 파일 선택</Button>
@@ -177,6 +222,10 @@ export default function AnalyzePage() {
           </div>
 
           {csvError && <div className="mt-4"><Alert tone="error" icon={<XCircle className="h-5 w-5" />} title="파일을 읽지 못했습니다.">{csvError}</Alert></div>}
+          {columnChoice && csvFile && (
+            <ColumnPicker fileName={csvFile.name} info={columnChoice} busy={uploading}
+              onConfirm={loadWithColumns} onCancel={() => { setColumnChoice(null); setCsvFile(null); }} />
+          )}
           {csvInfo && csvTasks && (
             <div className="mt-5">
               <Alert tone="success" icon={<CheckCircle2 className="h-5 w-5" />} title={`${csvInfo.name} — ${csvTasks.length}건을 불러왔습니다.`}>
@@ -216,6 +265,14 @@ export default function AnalyzePage() {
               실제 개인정보나 비공개 자료가 포함되지 않았음을 확인했습니다.
             </label>
           </div>
+        </div>
+
+        <div className="mt-4 flex flex-col gap-2 rounded-xl bg-white p-4 ring-1 ring-line sm:flex-row sm:items-center">
+          <label htmlFor="ref-date" className="flex items-center gap-2 text-sm font-semibold text-navy"><CalendarDays className="h-4 w-4 text-blue" />기준일(오늘 날짜)</label>
+          <input id="ref-date" type="date" value={referenceDate} onChange={(e) => setReferenceDate(e.target.value)} disabled={running}
+            className="rounded-lg border border-line bg-white px-3 py-1.5 text-sm" />
+          {referenceDate !== todayIso() && <button type="button" className="text-xs font-semibold text-blue underline" onClick={() => setReferenceDate(todayIso())}>오늘로</button>}
+          <p className="text-xs leading-relaxed text-muted sm:ml-2">‘12월 2일까지’처럼 날짜가 적힌 업무는 AI가 오늘이 며칠인지 알아야 시급성을 판단할 수 있어요. 이 날짜를 함께 보냅니다.</p>
         </div>
 
         {results.length > 0 && !running && (

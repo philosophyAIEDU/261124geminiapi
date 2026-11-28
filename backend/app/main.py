@@ -14,13 +14,15 @@ import time
 from collections import defaultdict, deque
 from typing import Annotated, Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
+import json
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
 from .config import Settings, load_settings
-from .csv_service import CsvError, build_export_csv, parse_tasks_csv, sample_csv_bytes
+from .csv_service import ColumnChoiceNeeded, CsvError, build_export_csv, parse_tasks_csv, sample_csv_bytes
 from .decisions import DecisionsService, criteria_catalog
 from .mock import mock_analyze
 from .sample_data import SAMPLE_TASKS
@@ -134,7 +136,7 @@ def create_app(settings: Optional[Settings] = None, service: Optional[DecisionsS
         )
 
     @app.post("/api/csv/parse", response_model=CsvParseResponse, dependencies=[Depends(require_access)])
-    async def parse_csv(file: UploadFile = File(...)) -> CsvParseResponse:
+    async def parse_csv(file: UploadFile = File(...), columns: Optional[str] = Form(None)) -> CsvParseResponse:
         name = (file.filename or "").lower()
         if not name.endswith(".csv"):
             raise HTTPException(status_code=400, detail="CSV 파일(.csv)만 올릴 수 있습니다.")
@@ -144,9 +146,22 @@ def create_app(settings: Optional[Settings] = None, service: Optional[DecisionsS
                 status_code=413,
                 detail=f"파일이 너무 큽니다. {settings.max_upload_bytes // 1024:,}KB 이하의 파일을 올려 주세요.",
             )
+        chosen: Optional[list[str]] = None
+        if columns:
+            try:
+                chosen = json.loads(columns)
+            except ValueError:
+                chosen = None
+            if not (isinstance(chosen, list) and 0 < len(chosen) <= 20 and all(isinstance(c, str) and 0 < len(c) <= 100 for c in chosen)):
+                raise HTTPException(status_code=400, detail="선택한 열 정보가 올바르지 않습니다. 파일을 다시 올려 주세요.")
         try:
             tasks, encoding, warnings = parse_tasks_csv(
-                data, max_tasks=settings.max_tasks_per_upload, max_length=settings.max_task_length
+                data, max_tasks=settings.max_tasks_per_upload, max_length=settings.max_task_length, columns=chosen
+            )
+        except ColumnChoiceNeeded as need:
+            return CsvParseResponse(
+                tasks=[], encoding="", needs_column_choice=True, headers=need.headers, sample_rows=need.sample_rows,
+                suggested_columns=need.suggested, sensitive_columns=need.sensitive,
             )
         except CsvError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -166,6 +181,8 @@ def create_app(settings: Optional[Settings] = None, service: Optional[DecisionsS
                     status_code=400,
                     detail=f"업무 내용은 {settings.max_task_length:,}자 이하로 입력해 주세요. (ID: {t.id})",
                 )
+        if body.reference_date and not (2000 <= body.reference_date.year <= 2100):
+            raise HTTPException(status_code=400, detail="기준일이 올바르지 않습니다.")
         if body.mode == "mock" and not settings.enable_demo_mode:
             raise HTTPException(status_code=403, detail="이 서버에서는 모의 분석을 사용할 수 없습니다.")
         if not limiter.allow(client_key(request), len(body.tasks)):
@@ -173,9 +190,9 @@ def create_app(settings: Optional[Settings] = None, service: Optional[DecisionsS
 
         tasks = [t.model_copy(update={"text": t.text.strip()}) for t in body.tasks]
         if body.mode == "mock":
-            results = [mock_analyze(t) for t in tasks]
+            results = [mock_analyze(t, body.reference_date) for t in tasks]
         else:
-            results = await service.analyze_many(tasks)
+            results = await service.analyze_many(tasks, body.reference_date)
         ok = sum(1 for r in results if r.status == "ok")
         logger.info("analyze mode=%s tasks=%d ok=%d", body.mode, len(results), ok)  # 원문은 기록하지 않음
         return AnalyzeResponse(results=results)

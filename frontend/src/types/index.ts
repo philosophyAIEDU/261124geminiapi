@@ -34,6 +34,7 @@ export interface TaskResult {
   answers?: TaskAnswers | null;
   error?: TaskError | null;
   model?: string | null;
+  reference_date?: string | null;
   analyzed_at: string;
 }
 
@@ -57,7 +58,17 @@ export interface CriteriaCatalog {
   urgency_levels: string[];
 }
 
-export interface CsvParseResponse { tasks: TaskInput[]; encoding: string; warnings: string[] }
+export interface CsvParseResponse {
+  tasks: TaskInput[];
+  encoding: string;
+  warnings: string[];
+  /** '업무 내용' 열이 없어 열을 골라야 할 때 true */
+  needs_column_choice?: boolean;
+  headers?: string[];
+  sample_rows?: string[][];
+  suggested_columns?: string[];
+  sensitive_columns?: string[];
+}
 
 /** 담당자의 수정 사항 — 모델의 원래 판단과 분리해서 보관합니다. */
 export interface HumanOverride {

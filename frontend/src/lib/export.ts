@@ -13,6 +13,7 @@ export function toExportRows(results: TaskResult[], overrides: Record<string, Hu
       text: r.text,
       source: r.source === "mock" ? "모의 분석(실제 AI 판단 아님)" : `Gemini Decisions API (${r.model ?? ""})`,
       status: r.status === "ok" ? "성공" : "실패",
+      reference_date: r.reference_date ?? "",
       ai_category: a ? CATEGORY_LABELS[e.category!.aiId] : "",
       ai_category_confidence: a?.category.confidence ?? null,
       ai_info_sufficient: e.info ? INFO_LABEL[e.info.verdict] : "",

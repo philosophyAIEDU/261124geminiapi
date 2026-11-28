@@ -48,15 +48,20 @@ async function request<T>(path: string, init: RequestInit = {}, signal?: AbortSi
 export const api = {
   health: () => request<Health>("/api/health"),
   criteria: () => request<CriteriaCatalog>("/api/criteria"),
-  analyze: (tasks: TaskInput[], mode: Source, signal?: AbortSignal) =>
+  analyze: (tasks: TaskInput[], mode: Source, referenceDate: string | null, signal?: AbortSignal) =>
     request<{ results: TaskResult[] }>(
       "/api/analyze",
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tasks, mode }) },
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tasks, mode, reference_date: referenceDate || null }),
+      },
       signal,
     ),
-  parseCsv: (file: File) => {
+  parseCsv: (file: File, columns?: string[]) => {
     const fd = new FormData();
     fd.append("file", file);
+    if (columns?.length) fd.append("columns", JSON.stringify(columns));
     return request<CsvParseResponse>("/api/csv/parse", { method: "POST", body: fd });
   },
   exportCsv: (rows: unknown[]) =>

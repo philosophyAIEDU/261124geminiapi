@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 from .config import Settings
@@ -90,7 +90,10 @@ URGENCY_LEVELS: list[dict[str, str]] = [
     },
 ]
 
-_CONTEXT = "입력은 대학 교수 또는 학과 행정 담당자가 받은 행정업무 요청 한 건입니다. "
+_CONTEXT = (
+    "입력은 대학 교수 또는 학과 행정 담당자가 받은 행정업무 요청 한 건입니다. "
+    "입력 맨 앞에 [기준일]이 있으면 그 날짜를 오늘로 보고, 요청에 적힌 날짜까지 남은 기간을 계산해서 판단하세요. "
+)
 
 QUESTIONS: dict[str, dict[str, Any]] = {
     "info_sufficient": {
@@ -351,6 +354,17 @@ def classify_exception(exc: BaseException) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+_WEEKDAYS = "월화수목금토일"
+
+
+def build_input(text: str, reference_date: Optional[date]) -> str:
+    """업무 한 건의 공유 입력. 기준일이 있으면 맨 앞에 붙입니다(날짜가 적힌 요청의 시급성 판단용)."""
+    if reference_date is None:
+        return text
+    d = reference_date
+    return f"[기준일] {d.year}년 {d.month}월 {d.day}일 ({_WEEKDAYS[d.weekday()]})\n[업무 요청]\n{text}"
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -371,7 +385,8 @@ class DecisionsService:
             )
         return self._client
 
-    async def analyze_one(self, task: TaskIn) -> TaskResult:
+    async def analyze_one(self, task: TaskIn, reference_date: Optional[date] = None) -> TaskResult:
+        ref = reference_date.isoformat() if reference_date else None
         if not self.settings.api_key_configured and self._client is None:
             return TaskResult(
                 id=task.id,
@@ -379,6 +394,7 @@ class DecisionsService:
                 status="error",
                 source="gemini",
                 error=make_error("no_api_key"),
+                reference_date=ref,
                 analyzed_at=_now(),
             )
 
@@ -388,7 +404,7 @@ class DecisionsService:
                 response = await asyncio.wait_for(
                     client.aio.decisions.create(
                         model=self.settings.gemini_model,
-                        input=task.text,
+                        input=build_input(task.text, reference_date),
                         questions=build_api_questions(),
                         timeout=self.settings.request_timeout_seconds,
                     ),
@@ -412,6 +428,7 @@ class DecisionsService:
                     source="gemini",
                     error=make_error(code),
                     model=self.settings.gemini_model,
+                    reference_date=ref,
                     analyzed_at=_now(),
                 )
 
@@ -422,9 +439,10 @@ class DecisionsService:
             source="gemini",
             answers=answers,
             model=self.settings.gemini_model,
+            reference_date=ref,
             analyzed_at=_now(),
         )
 
-    async def analyze_many(self, tasks: list[TaskIn]) -> list[TaskResult]:
+    async def analyze_many(self, tasks: list[TaskIn], reference_date: Optional[date] = None) -> list[TaskResult]:
         # 업무마다 독립 요청. 세마포어로 동시 처리 수를 제한합니다.
-        return list(await asyncio.gather(*(self.analyze_one(t) for t in tasks)))
+        return list(await asyncio.gather(*(self.analyze_one(t, reference_date) for t in tasks)))

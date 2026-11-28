@@ -20,6 +20,7 @@ export default function TaskDetail({ id, onClose }: { id: string; onClose: () =>
   return (
     <Modal open onClose={onClose} wide title={<span className="flex flex-wrap items-center gap-2">업무 {r.id} 상세 <SourceBadge source={r.source} /><StatusBadge status={e.status} /></span>}>
       <p className="rounded-xl bg-white p-4 leading-relaxed ring-1 ring-line">{r.text}</p>
+      {r.reference_date && <p className="mt-2 text-xs text-muted">기준일 {r.reference_date} 로 분석했습니다. (업무에 적힌 날짜까지 남은 기간 판단에 사용)</p>}
       {r.source === "mock" && (
         <p className="mt-2 text-xs text-amber-800">이 결과는 키워드 규칙으로 만든 모의 결과입니다. 실제 Gemini Decisions API의 판단이 아닙니다.</p>
       )}

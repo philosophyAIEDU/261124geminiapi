@@ -80,3 +80,29 @@ def test_export_and_sample(client_and_fake):
     assert body.startswith("﻿") and "'=HYPERLINK" in body
     s = c.get("/api/sample-csv").content.decode("utf-8-sig")
     assert s.splitlines()[0] == "ID,업무 내용" and len(s.splitlines()) == 11
+
+
+def test_csv_column_choice_flow(client_and_fake):
+    c, _ = client_and_fake
+    data = "작성일,작성자,학번,제목,내용\n11-30,홍길동,2025000001,과제 제출 오류,LMS에 업로드가 안 됩니다\n".encode("utf-8")
+    r = c.post("/api/csv/parse", files={"file": ("lms.csv", io.BytesIO(data), "text/csv")})
+    j = r.json()
+    assert r.status_code == 200 and j["needs_column_choice"] and j["tasks"] == []
+    assert {"작성자", "학번"} <= set(j["sensitive_columns"]) and j["suggested_columns"] == ["제목", "내용"]
+    r = c.post("/api/csv/parse", files={"file": ("lms.csv", io.BytesIO(data), "text/csv")}, data={"columns": '["제목","내용"]'})
+    j = r.json()
+    assert not j["needs_column_choice"] and j["tasks"][0]["text"] == "제목: 과제 제출 오류 / 내용: LMS에 업로드가 안 됩니다"
+    assert "홍길동" not in r.text.split('"tasks"')[1].split('"warnings"')[0]
+    r = c.post("/api/csv/parse", files={"file": ("lms.csv", io.BytesIO(data), "text/csv")}, data={"columns": "not json"})
+    assert r.status_code == 400
+
+
+def test_reference_date_is_sent_as_input_prefix(client_and_fake):
+    c, fake = client_and_fake
+    r = c.post("/api/analyze", json={"reference_date": "2026-11-30", "tasks": [{"id": "1", "text": "12월 2일까지 제출"}]})
+    assert r.json()["results"][0]["reference_date"] == "2026-11-30"
+    sent = fake.decisions.calls[0]["input"]
+    assert sent.startswith("[기준일] 2026년 11월 30일 (월)") and sent.endswith("12월 2일까지 제출")
+    r = c.post("/api/analyze", json={"tasks": [{"id": "2", "text": "그냥 업무"}]})
+    assert fake.decisions.calls[1]["input"] == "그냥 업무"
+    assert c.post("/api/analyze", json={"reference_date": "1900-01-01", "tasks": [{"id": "3", "text": "x"}]}).status_code == 400

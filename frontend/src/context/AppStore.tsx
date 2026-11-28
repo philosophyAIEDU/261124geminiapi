@@ -26,6 +26,9 @@ interface Store {
   clearResults: () => void;
   privacyAcknowledged: boolean;
   setPrivacyAcknowledged: (v: boolean) => void;
+  /** 분석 기준일(YYYY-MM-DD). 업무에 적힌 날짜까지 남은 기간을 AI가 판단할 때 씁니다. */
+  referenceDate: string;
+  setReferenceDate: (v: string) => void;
 }
 
 const Ctx = createContext<Store | null>(null);
@@ -36,6 +39,11 @@ function loadSettings(): ReviewSettings {
     if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
   } catch { /* 저장소 사용 불가 */ }
   return DEFAULT_SETTINGS;
+}
+
+export function todayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function clientError(t: TaskInput, mode: Source, message: string, code: string): TaskResult {
@@ -55,6 +63,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [settings, setSettingsState] = useState<ReviewSettings>(loadSettings);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
+  const [referenceDate, setReferenceDate] = useState<string>(todayIso);
+  const refDateRef = useRef(referenceDate);
+  refDateRef.current = referenceDate;
   const abortRef = useRef<AbortController | null>(null);
   const lastMode = useRef<Source>("gemini");
 
@@ -92,7 +103,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const chunk = tasks.slice(i, i + CHUNK);
       let chunkResults: TaskResult[];
       try {
-        chunkResults = (await api.analyze(chunk, mode, ctrl.signal)).results;
+        chunkResults = (await api.analyze(chunk, mode, refDateRef.current, ctrl.signal)).results;
       } catch (e) {
         if ((e as Error).name === "AbortError") break;
         const err = e as ApiError;
@@ -130,9 +141,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Store>(() => ({
     health, healthError, refreshHealth, criteria, results, overrides, settings, setSettings, progress,
     runAnalysis, retryFailed, cancel, updateOverride, clearOverride, clearResults,
-    privacyAcknowledged, setPrivacyAcknowledged,
+    privacyAcknowledged, setPrivacyAcknowledged, referenceDate, setReferenceDate,
   }), [health, healthError, refreshHealth, criteria, results, overrides, settings, setSettings, progress,
-    runAnalysis, retryFailed, cancel, updateOverride, clearOverride, clearResults, privacyAcknowledged]);
+    runAnalysis, retryFailed, cancel, updateOverride, clearOverride, clearResults, privacyAcknowledged, referenceDate]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

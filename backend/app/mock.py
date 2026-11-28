@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import re
+from datetime import date, datetime, timezone
+from typing import Optional
 
 from .decisions import CATEGORY_OPTIONS, parse_answers
 from .schemas import TaskIn, TaskResult
@@ -61,7 +63,7 @@ def mock_answers(text: str) -> dict:
         levels = [0.08, 0.81, 0.09, 0.02]
     score = sum(i * p for i, p in enumerate(levels))
 
-    deadline = _contains(text, _DEADLINE_WORDS)
+    deadline = _contains(text, _DEADLINE_WORDS) or bool(re.search(r"\d{1,2}월\s*\d{1,2}일", text))
     info = 0.25 if vague else (0.88 if deadline else 0.83)
 
     return {
@@ -87,7 +89,7 @@ def mock_answers(text: str) -> dict:
     }
 
 
-def mock_analyze(task: TaskIn) -> TaskResult:
+def mock_analyze(task: TaskIn, reference_date: Optional[date] = None) -> TaskResult:
     return TaskResult(
         id=task.id,
         text=task.text,
@@ -95,5 +97,6 @@ def mock_analyze(task: TaskIn) -> TaskResult:
         source="mock",
         answers=parse_answers(mock_answers(task.text)),
         model="mock-keyword-rules",
+        reference_date=reference_date.isoformat() if reference_date else None,
         analyzed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
     )

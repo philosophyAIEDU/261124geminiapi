@@ -1,6 +1,6 @@
 import pytest
 
-from app.csv_service import CsvError, parse_tasks_csv, sanitize_cell
+from app.csv_service import ColumnChoiceNeeded, CsvError, parse_tasks_csv, sanitize_cell
 
 P = dict(max_tasks=100, max_length=2000)
 
@@ -28,7 +28,6 @@ def test_duplicate_ids():
 
 @pytest.mark.parametrize("data,msg", [
     (b"", "빈 파일"),
-    ("ID,내용\n1,a\n".encode(), "업무 내용"),
     ("ID,업무 내용\n1,\n".encode(), "줄이 없"),
     (b"\xff\xfe\x00\x00garbage", "CSV"),
 ])
@@ -56,3 +55,46 @@ def test_max_tasks():
                                    ("일반", "일반"), (0.5, "0.5000"), (None, "")])
 def test_sanitize(v, exp):
     assert sanitize_cell(v) == exp
+
+
+MAIL = ("받은 날짜,보낸 사람,보낸 사람 주소,제목,본문\n"
+        "2026-11-30,교무처,edu@univ.example,강의계획서 입력 안내,12월 4일까지 입력해 주세요\n"
+        "2026-11-30,학생,s@univ.example,,\n").encode("utf-8")
+
+
+def test_missing_column_asks_for_choice_with_hints():
+    with pytest.raises(ColumnChoiceNeeded) as e:
+        parse_tasks_csv(MAIL, **P)
+    need = e.value
+    assert need.headers == ["받은 날짜", "보낸 사람", "보낸 사람 주소", "제목", "본문"]
+    assert set(need.sensitive) == {"보낸 사람", "보낸 사람 주소"}
+    assert need.suggested == ["제목", "본문"]
+    assert need.sample_rows[0][3] == "강의계획서 입력 안내"
+
+
+def test_chosen_columns_are_labelled_and_joined():
+    tasks, _, warn = parse_tasks_csv(MAIL, columns=["제목", "본문"], **P)
+    assert tasks[0].text == "제목: 강의계획서 입력 안내 / 본문: 12월 4일까지 입력해 주세요"
+    assert len(tasks) == 1 and any("건너뛰" in w for w in warn)
+    assert not any("개인정보" in w for w in warn)
+
+
+def test_single_chosen_column_is_plain_and_sensitive_warns():
+    tasks, _, _ = parse_tasks_csv(MAIL, columns=["제목"], **P)
+    assert tasks[0].text == "강의계획서 입력 안내"
+    _, _, warn = parse_tasks_csv(MAIL, columns=["보낸 사람 주소", "제목"], **P)
+    assert any("개인정보" in w for w in warn)
+
+
+def test_unknown_column_and_xlsx_bytes():
+    with pytest.raises(CsvError):
+        parse_tasks_csv(MAIL, columns=["없는 열"], **P)
+    with pytest.raises(CsvError) as e:
+        parse_tasks_csv(b"PK\x03\x04 fake xlsx", **P)
+    assert "CSV UTF-8" in str(e.value)
+
+
+def test_number_column_used_as_id():
+    data = "번호,제목\n41,기말 과제 업로드 오류\n40,기말고사 범위\n".encode()
+    tasks, _, warn = parse_tasks_csv(data, columns=["제목"], **P)
+    assert [t.id for t in tasks] == ["41", "40"] and not any("자동" in w for w in warn)

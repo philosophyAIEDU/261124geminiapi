@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -15,6 +16,8 @@ class TaskIn(BaseModel):
 class AnalyzeRequest(BaseModel):
     tasks: list[TaskIn] = Field(min_length=1)
     mode: Literal["gemini", "mock"] = "gemini"
+    # 업무에 '12월 2일까지'처럼 날짜가 있을 때 시급성을 판단할 기준이 되는 오늘 날짜
+    reference_date: Optional[date] = None
 
 
 # ── 모델 응답을 그대로 담는 구조 (가공하지 않은 원래 판단) ──────────────
@@ -62,6 +65,7 @@ class TaskResult(BaseModel):
     answers: Optional[TaskAnswers] = None
     error: Optional[TaskError] = None
     model: Optional[str] = None
+    reference_date: Optional[str] = None
     analyzed_at: str
 
 
@@ -78,6 +82,12 @@ class CsvParseResponse(BaseModel):
     tasks: list[ParsedTask]
     encoding: str
     warnings: list[str] = []
+    # '업무 내용' 열이 없을 때: 화면에서 열을 고르도록 머리글과 미리보기를 돌려줍니다.
+    needs_column_choice: bool = False
+    headers: list[str] = []
+    sample_rows: list[list[str]] = []
+    suggested_columns: list[str] = []
+    sensitive_columns: list[str] = []
 
 
 class ExportRow(BaseModel):
@@ -85,6 +95,7 @@ class ExportRow(BaseModel):
     text: str
     source: str = ""
     status: str = ""
+    reference_date: str = ""
     ai_category: str = ""
     ai_category_confidence: Optional[float] = None
     ai_info_sufficient: str = ""

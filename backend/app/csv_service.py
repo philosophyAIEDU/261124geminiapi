@@ -34,24 +34,57 @@ def decode_bytes(data: bytes) -> tuple[str, str]:
     )
 
 
+# 열 이름에 이런 말이 들어 있으면 개인정보가 담겼을 수 있는 열로 봅니다(선택 시 경고).
+_SENSITIVE_HINTS = ("보낸사람", "받는사람", "참조", "주소", "메일", "email", "e-mail", "작성자", "이름", "성명",
+                    "학번", "연락처", "전화", "휴대", "핸드폰", "주민", "생년", "사번", "담당자")
+# 업무 내용으로 쓰기 좋은 열 이름 (처음부터 선택해 둠)
+_SUGGEST_HINTS = ("제목", "본문", "내용", "요청", "업무", "할일", "처리기한", "기한", "마감", "강좌", "과목", "건명")
+
+
+class ColumnChoiceNeeded(Exception):
+    """'업무 내용' 열이 없어 사용자가 열을 골라야 하는 경우."""
+
+    def __init__(self, headers: list[str], sample_rows: list[list[str]], suggested: list[str], sensitive: list[str]):
+        super().__init__("column choice needed")
+        self.headers, self.sample_rows, self.suggested, self.sensitive = headers, sample_rows, suggested, sensitive
+
+
+def _display_headers(raw: list[str]) -> list[str]:
+    out = []
+    for i, h in enumerate(raw):
+        h = (h or "").replace("\ufeff", "").strip()
+        out.append(h or f"{i + 1}번째 열")
+    return out
+
+
+def classify_headers(headers: list[str]) -> tuple[list[str], list[str]]:
+    sensitive = [h for h in headers if any(k in _norm(h) for k in _SENSITIVE_HINTS)]
+    suggested = [h for h in headers if h not in sensitive and any(k in _norm(h) for k in _SUGGEST_HINTS)]
+    return suggested, sensitive
+
+
 def parse_tasks_csv(
-    data: bytes, *, max_tasks: int, max_length: int
+    data: bytes, *, max_tasks: int, max_length: int, columns: list[str] | None = None
 ) -> tuple[list[ParsedTask], str, list[str]]:
+    """CSV를 업무 목록으로 바꿉니다.
+
+    - '업무 내용' 열이 있으면 그 열을 씁니다.
+    - columns 를 주면 그 열들을 '열 이름: 값' 형태로 이어 붙여 업무 내용으로 씁니다.
+    - 둘 다 아니면 ColumnChoiceNeeded 를 던져 화면에서 열을 고르게 합니다.
+    """
     if not data or not data.strip():
         raise CsvError("빈 파일입니다. 업무 내용이 들어 있는 CSV 파일을 올려 주세요.")
-    if b"\x00" in data[:4096]:
-        raise CsvError("CSV 형식의 텍스트 파일이 아닙니다. 엑셀 파일(.xlsx)이라면 CSV로 저장한 뒤 올려 주세요.")
+    if b"\x00" in data[:4096] or data[:2] == b"PK":
+        raise CsvError("CSV 형식의 텍스트 파일이 아닙니다. 엑셀 파일(.xlsx)이라면 'CSV UTF-8'로 저장한 뒤 올려 주세요.")
 
     text, encoding = decode_bytes(data)
     try:
-        sample = text[:4096]
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
     except csv.Error:
         dialect = csv.excel
 
-    reader = csv.reader(io.StringIO(text), dialect)
     try:
-        rows = [r for r in reader]
+        rows = [r for r in csv.reader(io.StringIO(text), dialect)]
     except csv.Error as exc:
         raise CsvError("CSV 파일 형식이 올바르지 않습니다. 따옴표나 쉼표가 깨진 줄이 없는지 확인해 주세요.") from exc
 
@@ -59,26 +92,41 @@ def parse_tasks_csv(
     if not rows:
         raise CsvError("빈 파일입니다. 업무 내용이 들어 있는 CSV 파일을 올려 주세요.")
 
-    header = [_norm(h) for h in rows[0]]
+    headers = _display_headers(rows[0])
+    norm = [_norm(h) for h in headers]
     text_key, id_key = _norm(TEXT_COLUMN), _norm(ID_COLUMN)
-    if text_key not in header:
-        raise CsvError(
-            f"'{TEXT_COLUMN}' 열을 찾을 수 없습니다. 첫 줄(머리글)에 '{TEXT_COLUMN}' 열이 있어야 합니다. 예시 CSV 파일을 내려받아 형식을 확인해 주세요."
-        )
-    t_idx = header.index(text_key)
-    i_idx = header.index(id_key) if id_key in header else None
-
     body = rows[1:]
+
+    if columns:
+        picked: list[int] = []
+        for col in columns:
+            key = _norm(col)
+            if key not in norm:
+                raise CsvError(f"선택한 열 '{col}'을(를) 파일에서 찾을 수 없습니다. 파일을 다시 올려 주세요.")
+            if norm.index(key) not in picked:
+                picked.append(norm.index(key))
+    elif text_key in norm:
+        picked = [norm.index(text_key)]
+    else:
+        suggested, sensitive = classify_headers(headers)
+        sample = [[(r[i].strip()[:80] if i < len(r) else "") for i in range(len(headers))] for r in body[:3]]
+        raise ColumnChoiceNeeded(headers, sample, suggested, sensitive)
+
+    # ID 열: 'ID'가 없으면 목록에 흔한 '번호'·'순번'·'No'를 ID로 씁니다(원본과 맞춰 보기 쉽게).
+    i_idx = next((norm.index(k) for k in (id_key, "번호", "순번", "no", "no.") if k in norm and norm.index(k) not in picked), None)
+    label_parts = len(picked) > 1
+
     warnings: list[str] = []
     tasks: list[ParsedTask] = []
     seen: set[str] = set()
     skipped_empty = 0
 
     for line_no, row in enumerate(body, start=2):
-        content = row[t_idx].strip() if t_idx < len(row) else ""
-        if not content:
+        parts = [(headers[i], row[i].strip()) for i in picked if i < len(row) and row[i].strip()]
+        if not parts:
             skipped_empty += 1
             continue
+        content = " / ".join(f"{h}: {v}" for h, v in parts) if label_parts else parts[0][1]
         if len(content) > max_length:
             raise CsvError(
                 f"{line_no}번째 줄의 업무 내용이 너무 깁니다({len(content):,}자). 한 업무는 {max_length:,}자 이하로 입력해 주세요."
@@ -94,16 +142,20 @@ def parse_tasks_csv(
         seen.add(task_id)
         tasks.append(ParsedTask(id=task_id, text=content))
         if len(tasks) > max_tasks:
-            raise CsvError(
-                f"한 번에 최대 {max_tasks}건까지 분석할 수 있습니다. 파일을 나누어 올려 주세요."
-            )
+            raise CsvError(f"한 번에 최대 {max_tasks}건까지 분석할 수 있습니다. 파일을 나누어 올려 주세요.")
 
     if not tasks:
-        raise CsvError(f"'{TEXT_COLUMN}' 열에 내용이 있는 줄이 없습니다.")
+        raise CsvError("업무 내용으로 고른 열에 내용이 있는 줄이 없습니다.")
     if skipped_empty:
         warnings.append(f"업무 내용이 비어 있는 {skipped_empty}개 줄은 건너뛰었습니다.")
     if i_idx is None:
         warnings.append("ID 열이 없어 ID를 자동으로 만들었습니다(T001, T002 …).")
+    if columns:
+        used = [headers[i] for i in picked]
+        warnings.append(f"업무 내용으로 쓴 열: {', '.join(used)}")
+        _, sensitive = classify_headers(used)
+        if sensitive:
+            warnings.append(f"개인정보가 들어 있을 수 있는 열을 골랐습니다: {', '.join(sensitive)}. 분석 전에 꼭 확인해 주세요.")
     return tasks, encoding, warnings
 
 
@@ -129,6 +181,7 @@ EXPORT_COLUMNS: list[tuple[str, str]] = [
     ("text", "업무 내용"),
     ("source", "분석 방식"),
     ("status", "분석 상태"),
+    ("reference_date", "기준일"),
     ("ai_category", "AI 업무 유형"),
     ("ai_category_confidence", "AI 유형 신뢰도"),
     ("ai_info_sufficient", "AI 정보 충분 여부"),
